@@ -129,7 +129,11 @@ Without a proxy, for a trial on a trusted network: set `PB_HOST=0.0.0.0`, then
 
 On each machine running Claude Code (Node.js 18 or newer):
 
-- **No `pb` yet:** `curl -fsSL https://<your board>/install | sh`, then `pb login`.
+- **No `pb` yet:** `curl -fsSL https://<your board>/install | sh`, then `pb login` using the path it prints. It installs to
+  `~/.local/share/project-boards`, which is not on `PATH`; link it into a folder that is, as the installer explains.
+
+`pb` belongs on the machines running Claude Code. The server install does not add it, and the board server needs it only
+if Claude Code runs there too. `pb` runs on whichever `node` is on `PATH`, so with nvm use it from a shell where nvm is loaded.
 - **Already has `pb` from another board:** keep it. In each project that belongs on this board, run
   `pb use https://<your board> --project <slug>`, then `pb login`.
 
@@ -143,6 +147,6 @@ board. If your certificate comes from an internal CA, the machine's Node.js must
 |---|---|
 | Status and logs | `systemctl status project-boards`, `journalctl -u project-boards -f` |
 | Password, login mode | `project-boards-admin set-password`, `project-boards-admin status` |
-| Upgrade | Run the install command again. Settings and data are kept, the service restarts. This drops open pages and `pb wait` calls for a moment; both recover. |
+| Upgrade | Use the **Updates** button on the board when signed in, or run the install command again. Settings and data are kept, the service restarts. This drops open pages and `pb wait` calls for a moment; both recover. |
 | Back up | `/var/lib/project-boards` and `/etc/project-boards`. Plain files; a copy taken while it runs is fine for anything but the last few writes. |
 | Remove | `systemctl disable --now project-boards`, then delete `/opt/project-boards`, `/etc/project-boards`, `/etc/systemd/system/project-boards.service`, `/usr/local/sbin/project-boards-admin`, and the data if you mean to. |
