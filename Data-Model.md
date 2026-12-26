@@ -6,12 +6,17 @@ server process writes them; it loads them all at start and keeps them in memory.
 ```
 data/
   rules.json                      the global rules
+  research/<id>.json              research entries (every project's), with <id>.history.jsonl; research-settings.json: the age limits
+  locks.json                      the held named locks (every project's)
   watchers.json                   who is waiting on which tasks (dependency checks with a `from`)
   auth-admin.json                 the password hash and the login mode (written by bin/pb-admin and the Access dialog)
   auth.json                       browser sessions and app tokens (hashes only; written by the server)
   shares.json                     docs' public share links: {token: {slug, id, created}}
+  procedures/<id>.json            global procedures (the seeds load here when it is empty); <id>.history.jsonl the last 50
+                                  versions, <id>.files/<name> the harness files attached to it
   projects/<slug>/
     project.json                  settings
+    procedures/                   the project's own procedures, the same layout
     tasks/<id>.json               one file per task
     handoffs/<id>.json            one file per hand-off
     docs/<id>.json                one file per doc: its current version, content included
@@ -32,11 +37,12 @@ character outside `A-Za-z0-9._-` replaced by `_`.
 |---|---|---|
 | `slug` | string | Id, `^[a-z0-9][a-z0-9-]{0,62}$`; the folder name. |
 | `name`, `description` | string | Shown on the page. |
-| `path` | string | The project's folder on the client machines; `pb` matches it against the current directory. |
+| `path` | string | The folder the project was registered with; `pb` matches it against the current directory when this machine has no entry in `paths`. |
+| `paths` | object | Optional. `{<machine id>: {name, path}}`: each PC's own folder for the project (`pb register`, `pb set --path`). A PATCH merges it; `{"<id>": null}` forgets one. |
 | `maxSubagents` | 0-10 | Sub-agents a session may run at once (default 0). |
 | `lanes` | `[{id, name}]` | Hand-off columns; empty for one list. |
 | `banner` | string | One line under the top bar. |
-| `busy` | `{"<lane>|all": {text, since}}` | "Claude is using this" strips. |
+| `busy` | `{"<lane>|all": {text, since}}` | "A session is using this" strips. |
 | `created`, `updated`, `version` | | Bookkeeping. |
 
 `project-boards` is created at start if missing: the board's own project (format requests).
@@ -84,10 +90,11 @@ duplicate, else `completed`. A project waiting on a dropped task is told so inst
 | Field | Type | Meaning |
 |---|---|---|
 | `id` | string | Made from the title when omitted (`fog-default`, `fog-default-2`...). |
+| `num` | number | The short number, given by the server in the order hand-offs are made. Shown as `H12` on the card and in `pb`, and `H12` works wherever an id does. Hand-offs from before 1.24.0 get theirs when the server first loads them. |
 | `kind` | `choice` \| `text` \| `look` \| `steps` \| `info` \| `message` | See below. |
 | `title`, `question`, `context` | string | What is asked and why. |
 | `choices` | `[{label, detail}]` | Buttons (`choice`, `look`). |
-| `default` | string | The label Claude will go with if the user accepts defaults. |
+| `default` | string | The label the session will go with if the user accepts defaults. |
 | `media` | `[{url, kind: image|video, caption}]` | Screenshots and videos (`look`). URLs are usually `/media/<slug>/<file>`; imported history may have an empty URL. |
 | `steps` | `[{do, expect}]` | The checklist (`steps`). |
 | `lane` | string | Lane id, if the project has lanes. |
@@ -98,7 +105,7 @@ duplicate, else `completed`. A project waiting on a dropped task is told so inst
 | `note` | string | The user's note. |
 | `stepAnswers` | `{"<index>": {state: good|blocked|work|null, note, at}}` | Per-step answers (`steps`). |
 | `answeredAt`, `userUpdatedAt` | time | When the user last answered or edited a note. Clearing everything removes `answeredAt` and moves `userUpdatedAt`. |
-| `ackedAt`, `ackNote` | time, string | When Claude acknowledged it, and what it said. |
+| `ackedAt`, `ackNote` | time, string | When a session acknowledged it, and what it said. |
 | `created`, `updated`, `version` | | Bookkeeping. |
 
 Kinds: `choice` (buttons + note), `text` (typed answer + note), `look` (media + buttons + note; must have media),
@@ -110,10 +117,10 @@ Kinds: `choice` (buttons + note), `text` (typed answer + note), `look` (media + 
 | State | When | Where on the page |
 |---|---|---|
 | `pending` | the user has not answered, or has cleared everything they said (for `info`: not acknowledged) | Waiting for you |
-| `answered` | `userUpdatedAt` is set and later than `ackedAt` (or there is no `ackedAt`); a `message` until acknowledged | Answered: Claude has not picked these up yet |
+| `answered` | `userUpdatedAt` is set and later than `ackedAt` (or there is no `ackedAt`); a `message` until acknowledged | Answered: not picked up yet |
 | `acted` | `ackedAt` is at or after `userUpdatedAt` | Done |
 
-**Inbox** = every hand-off with `userUpdatedAt` later than `ackedAt`. An answer changed after Claude acknowledged it
+**Inbox** = every hand-off with `userUpdatedAt` later than `ackedAt`. An answer changed after a session acknowledged it
 re-enters the inbox, and so does one the user cleared: the hand-off is `pending` again but stays in the inbox, with
 nothing in it, until acknowledged, because the session may be acting on the old answer. `pb` prints these as
 `[withdrawn]`. (This replaced a `told` flag that the old artifact pages set when the user answered, which hid new
@@ -123,6 +130,23 @@ answers from sessions that filtered on it.)
 
 `data/rules.json`: `{rules: [{id, text}], updated, version, by}`. Created with the two default rules (screenshots for
 visual A/B, videos for anything over time) when missing.
+
+## Research
+
+`data/research/<id>.json`: `{id, title, question, findings, outcomes, outcomesAt, outcomesBy, sources: [link], tags, projects, producedBy, created,
+createdBy, updated, lastChecked, lastCheckedBy, checks: [{at, by, note}], version}`; ids count up from 1. Not under a
+project: every project's sessions read the same entries. `<id>.history.jsonl` keeps the last 50 versions, findings
+included. `data/research-settings.json`: `{warnDays, staleDays}` (30 and 90 unless changed on the Research tab, or
+`PB_RESEARCH_WARN_DAYS` / `PB_RESEARCH_STALE_DAYS` before the first change). Reads add `ageDays`, `checkedDays`, `level`
+(`fresh`, `old`, `stale`, counted from `lastChecked`) and `warning`; they are not stored.
+
+## Locks
+
+`data/locks.json`: `{<name>: {what, session, since, ttlMin, expires}}`. A lease like a busy lane (lib/automations.js): the
+holder's calls renew it, the sweep lets it go when it runs out (`PB_LOCK_TTL_MIN`, default 60). `until` is a hard end that
+no renewal passes.
+
+`data/locks.jsonl`: one line per event, `{at, event: lock|unlock|forced|expired, name, session, what, heldMin, waitedMin}`.
 
 ## Watchers
 
@@ -138,6 +162,18 @@ rebuild it.
 `docs/<id>.json`: `{id, title, format, language, summary, tags, content, size, source, created, createdBy, updated,
 updatedBy, version, userUpdatedAt?, seenAt?, share?}` (fields in [api.md](HTTP-API#docs)). `<id>.history.jsonl` lines:
 `{version, at, by, note, title, format, language, content}`, appended on every save and trimmed to the last 50.
+
+## Report
+
+`reports/<id>.json`: `{id, received, status: "new"|"kept"|"done", key: {id, name}, from, title, kind, summary, app,
+version, platform, contact, text, data, size, statusAt?, statusBy?}` (fields in
+[api.md](HTTP-API#reports-and-ingest-keys)). The id is `<yyyymmddhhmmss>-<4 hex>`, so the files sort by arrival. A
+project keeps its newest `PB_REPORTS_MAX` (2000) reports; over that, the oldest go, done ones first.
+
+`data/ingest-keys.json`: `{<id>: {hash, slug, name, created, createdBy, disabled, rotated?, lastUsed, lastIp, count}}`.
+`id` is 16 hex characters and `hash` the SHA-256 of the secret part of `pbk_<id>_<secret>`; the secret itself is never
+stored. `lastUsed`/`count` are written at most every 5 minutes (and when a key changes, or the server stops), so a
+flood of reports does not rewrite the file each time. Deleting the file revokes every key.
 
 ## Logins
 

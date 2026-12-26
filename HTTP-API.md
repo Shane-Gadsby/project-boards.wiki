@@ -7,7 +7,7 @@ needs `Authorization: Bearer <app token>` or the page's session cookie.
 
 ## Conventions
 
-- **Actor.** With logins required, a signed-in browser session acts as the user and everything else as Claude. Otherwise
+- **Actor.** With logins required, a signed-in browser session acts as the user and everything else as `session` (`claude` before 1.24.0; old log entries keep it). Otherwise
   a request with header `X-PB-Actor: user` acts as the user (the page sends it). What the user does is what fills the
   inbox and wakes `wait`. Hand-off imports act as `import`. Answers and messages are refused (403) unless from the user.
 - **Errors** come back as `{"error": "message"}` with 400 (bad input), 401 (login required, or a bad or revoked token),
@@ -72,7 +72,7 @@ token, then send `Authorization: Bearer <token>`.
 | GET | `/api/projects` | | every project's settings plus `counts {todo, active, done, inbox, waiting}`, sorted by name |
 | POST | `/api/projects` | `{slug, name, path?, description?, lanes?, maxSubagents?}` | 201 the project; 409 if the slug exists. Slug: `^[a-z0-9][a-z0-9-]{0,62}$`. `maxSubagents` defaults to 0. |
 | GET | `{p}` | | the project with counts |
-| PATCH | `{p}` | any of `name`, `path`, `description`, `banner`, `maxSubagents` (clamped 0-10), `lanes` (array of names or `{id, name}`; ids are slugified), `busy` (`{"<lane>|all": "text"}`; `""` clears that lane) | the project |
+| PATCH | `{p}` | any of `name`, `path`, `paths` (merged per machine id: `{"<id>": {name, path}}`, `null` removes), `description`, `banner`, `maxSubagents` (clamped 0-10), `lanes` (array of names or `{id, name}`; ids are slugified), `busy` (`{"<lane>|all": "text"}`; `""` clears that lane) | the project |
 
 | POST | `{p}/archive`, `{p}/unarchive` | | The project, hidden and read-only until restored: writes answer 409. Sessions in `/wait` are woken. |
 | DELETE | `{p}` | `{confirm: "<slug>"}` | Permanently removes the project, its media and share links. A signed-in browser only. |
@@ -92,10 +92,11 @@ A signed-in browser only: never an app token, and never with logins turned off.
 
 | Method | Path | Body / query | Returns |
 |---|---|---|---|
-| GET | `{p}/tasks` | `?status=todo\|active\|done`; `&full=1` to include `body` and `log` | array of tasks; a task another project waits on also has `neededBy` ([Dependencies](#dependencies)) |
+| GET | `{p}/tasks` | `?status=todo\|active\|done`; `&full=1` to include `body` and `log` | array of tasks; a task another project waits on also has `neededBy` ([Dependencies](#dependencies)). Done tasks untouched for 30 days (`PB_ARCHIVE_DAYS`) are archived and left out: `&archived=1` includes them, `&q=text` searches every task (id, title, state, owner, branch, summary, tags, body, log), `&meta=1` returns `{tasks, archived}` with how many were left out |
 | POST | `{p}/tasks` | task fields; `id` optional (next number); `title` required | 201 the task; 409 if the id exists |
 | POST | `{p}/tasks/import` | `{tasks: [...]}` or an array | `{created, updated, unchanged, errors: [{id, error}]}`. Upserts by `id`; a record whose given fields all equal the stored ones counts as unchanged and is not rewritten. |
-| GET | `{p}/tasks/{id}` | | the task, with `body`, `log` and `neededBy` if any |
+| GET | `{p}/tasks/{id}` | | the task, with `summary`, `body`, `log` and `neededBy` if any. `?logTail=N` keeps the newest N log entries (`logTotal` says how many there were); hidden entries are left out (`logHidden` counts them) unless `?hidden=1` |
+| PATCH, DELETE | `{p}/tasks/{id}/log/{entry}` | PATCH `{text?, hidden?}` edits (marks `edited`) or hides/unhides one log entry; DELETE removes it. Entry ids are the `id` of each `log` item (old entries get one from their time and author). Each is a `task` event (`log-edit`, `log-hide`, `log-unhide`, `log-remove`) carrying the entry as it was | the entry, or `{removed}` |
 | PATCH | `{p}/tasks/{id}` | any task fields; `note` appends `{at, by, text}` to `log`; `ifVersion` | the task; 404 if missing |
 | PUT | `{p}/tasks/{id}` | as PATCH, creating the task if missing | the task |
 | DELETE | `{p}/tasks/{id}` | | `{deleted: id}` |
@@ -110,9 +111,10 @@ column (unless locked); `statusLocked: false` unlocks and re-derives. See [data-
 | GET | `{p}/handoffs` | `?state=pending\|answered\|acted` | array, each with its derived `state`, sorted by `order` |
 | POST | `{p}/handoffs` | hand-off fields; `id` optional (made from the title) | 201 the hand-off |
 | POST | `{p}/handoffs/import` | `{handoffs: [...]}` or an array; may carry `answer`, `note`, `stepAnswers`, `answeredAt`, `userUpdatedAt`, `ackedAt`, `ackNote` | `{written, errors}` |
-| GET | `{p}/handoffs/{id}` | | the hand-off with `state` |
+| GET | `{p}/handoffs/{id}` | | the hand-off with `state`. Here and in every route or body that takes a hand-off id, its short number works too: `H12` (the `num` field) |
 | PATCH | `{p}/handoffs/{id}` | hand-off fields; `ifVersion` | the hand-off |
 | DELETE | `{p}/handoffs/{id}` | | `{deleted: id}` |
+| POST | `{p}/handoffs/withdraw` | `{ids: [...]}` or `{allPending: true, before?: date}`, `note?` | `{withdrawn: [ids], skipped: [{id, why}]}`. Hand-offs nobody has answered get `withdrawnAt`, `ackedAt`, `ackNote` and `visible: false`, so they read as `acted`; answered ones are skipped. Info notes are not taken by `allPending` |
 | POST | `{p}/handoffs/{id}/answer` | the user's answer: `{answer?, note?}` (`answer: null` clears it), for steps `{step: <index>, state?: "good"\|"blocked"\|"work"\|null, note?}`, or `{clear: true}` for all of it. With nothing left the hand-off is `pending` again and stays in the inbox until acknowledged | the hand-off; always recorded as the user |
 | POST | `{p}/handoffs/{id}/ack` | `{note?, hide?}` | the hand-off; sets `ackedAt` (and `ackNote`; `hide` sets `visible: false`) |
 | POST | `{p}/message` | `{text, lane?}` | 201 a `message` hand-off from the user |
@@ -177,7 +179,7 @@ Content is a string, up to 5 MB (binary files: upload as media and link them). E
 | GET | `/api/shared/{token}` | public | `{project: {slug, name}, doc: {id, title, format, language, summary, content, version, updated}}` |
 
 Fields: `id`, `title`, `format`, `language`, `summary`, `tags`, `content`, `size`, `source`, `created`, `createdBy`,
-`updated`, `updatedBy` (`user`, `claude` or `import`), `version`, `userUpdatedAt` (the user's last edit), `seenAt`
+`updated`, `updatedBy` (`user`, `session` or `import`; `claude` in entries from before 1.24.0), `version`, `userUpdatedAt` (the user's last edit), `seenAt`
 (when Claude last read or wrote it), `share` (the token, when shared). A doc is unread by Claude when
 `userUpdatedAt > seenAt`; Claude's own writes set `seenAt`.
 
@@ -191,6 +193,104 @@ never enter the board's page: they load from the raw URL into an `<iframe sandbo
 the raw answer itself carries a CSP sandbox, so their scripts run in an opaque origin: no cookies, no access to the
 board page, no authenticated requests to the API.
 
+## Procedures
+
+Known ways of testing, global (`/api/procedures`) with a project's own on top (`{p}/procedures`: the merged view). A project's
+procedure with the same id as a global one replaces it there; with `extends: <id>` it adds to it (prerequisites, steps,
+traps and cleanup are appended after the parent's, checks and files are added, everything else the child writes replaces).
+Every change is a new `version`; the last 50 are kept. Written by a session or the user; deleting, and answering findings,
+are the user's alone (a 403 for a session).
+
+| Method | Path | Body / query | Returns |
+|---|---|---|---|
+| GET | `/api/procedures`, `{p}/procedures` | `?tag=`, `?match=<words>` | `[{id, title, tags, useWhen, scope: global\|project\|override, extends, version, updated, lastVerified, status: ok\|stale\|unverified\|broken, notes (waiting), files, checks, pinned}]`, pinned first |
+| GET | `.../{id}` | `?raw=1` (this record, not folded into its parent), `?format=markdown` (the text format) | the procedure; the merged view folds `extends` in |
+| POST | `.../procedures` | the fields, or `{markdown}` | 201; 409 if the id exists |
+| PUT / PATCH | `.../{id}` | the fields or `{markdown}`, `ifVersion`, `note` | the procedure (unchanged when nothing differs); PUT creates |
+| DELETE | `.../{id}` | user only | `{deleted}` |
+| GET | `.../{id}/history` | | `[{version, at, by, note, ...fields}]`, newest first |
+| GET | `.../{id}/brief`, `.../brief?ids=a,b` | | text: the compact block for a sub-agent's prompt |
+| GET | `.../suggest` | `?text=<what you will do>` | `{suggested: [{id, title, score, reasons, status, useWhen}], notThese: [{id, because}]}` |
+| POST | `.../{id}/notes` | `{text, project?}` | 201 a finding `{id, at, by, project, text, status: "pending"}` |
+| PATCH | `.../{id}/notes/{nid}` | user only: `{status: folded\|rejected\|pending, foldInto?: <field>}` | the finding; folded with `foldInto` appends it to that field as a dated line (a new version) |
+| POST | `.../{id}/verify` | `{ok, note?, project?}` | `{status, lastVerified}`; `ok: false` needs a note and also adds it as a finding |
+| GET | `.../{id}/files` | | `{files: [{name, content, mode: exec\|file}]}` (including the ones from `extends`) |
+| PUT / DELETE | `.../{id}/files/{name}` | PUT `{content}` (text, up to 512 KB, 24 files) | `{name, size}` / `{deleted}` |
+
+Fields: `id`, `title`, `tags`, `triggers` (phrases a task would use, for suggest), `extends`, `useWhen`, `dontUseWhen`,
+`prerequisites`, `requiredFlags`, `forbiddenFlags`, `steps` (markdown), `checks` (`[{name, run, fix, desc}]`: `run` is a shell
+command that exits 0 for pass and prints one line saying why; the client runs it with `$PB_PROC_FILES` set to a folder
+holding the procedure's files), `traps`, `cleanup`, `evidence`, `example`, `brief` (the few lines for a sub-agent; Steps is
+used when empty), `source`, `files`, `lastVerified` (`{at, by, ok, note, project?}`), `notes`, `version`.
+
+**The text format** (`pb proc put`, the page's editor, the seeds in `seeds/procedures/*.md`): a header between `---` lines
+(`id`, `title`, `tags`, `extends`, `triggers`, `source`, `files`, one `key: value` per line), then `## Use when`,
+`## Don't use when`, `## Prerequisites`, `## Required flags`, `## Forbidden flags`, `## Steps`, `## Checks`, `## Traps`,
+`## Cleanup`, `## Evidence`, `## Example`, `## Brief`. Under Checks each check is a `### name` heading, a fenced command and a
+`Fix:` line. A section or header key it does not know is a 400 naming it. `pb proc template` prints one.
+
+**Seeds.** When the server starts with no procedures at all it loads `seeds/procedures/*.md` (and the files they name in
+`files:` from `seeds/procedures/files/`), so every install begins with the catalogue. A server that already has
+procedures is not touched; `pb proc put` a seed to take a newer one.
+
+Live events carry `{type: "procedure", action, id, scope}`; fetch the list again.
+
+A hand-off may carry `procedure` (`pb ask --procedure <id>`): the procedure its screenshots or video were taken with.
+A project's `procedures` (`pb set --procedures a,b`) are the ids `pb start` lists first.
+
+## Reports and ingest keys
+
+Reports are what a build out in the world sends back: crash reports, diagnostics, a tester's notes. They arrive on
+**one** endpoint with an **ingest key**, a write-only credential for one project. A key can do nothing else: any other
+path with an ingest key is refused with 403, whatever the login mode.
+
+| Method | Path | Body / query | Returns |
+|---|---|---|---|
+| POST | `/api/ingest` | `Authorization: Bearer pbk_<id>_<secret>`; `{title?, kind?, summary?, app?, version?, platform?, contact?, text?, data?}` | 201 `{ok: true, id}` |
+| GET | `/api/ingest` | the same header | `{ok: true}`: a build checking its key, told nothing else |
+| GET | `{p}/reports` | `?status=new\|kept\|done`, `?q=<text>`, `?limit=<n>` | reports **without** `text`/`data` (with `hasText`, `hasData`), newest first |
+| GET | `{p}/reports/{id}` | | the report in full |
+| GET | `{p}/reports/{id}/raw` | | its `data` alone (the whole record when it has none) |
+| PATCH | `{p}/reports/{id}` | `{status: "new"\|"kept"\|"done"}` | the report's metadata |
+| DELETE | `{p}/reports/{id}` | | `{deleted}` |
+| GET | `{p}/keys` | | `{keys: [...], url, limits, maxBytes}`; a key's secret is never returned |
+| POST | `{p}/keys` | `{name}` | 201 the key, **with `key` once**: `pbk_<id>_<secret>` |
+| POST | `{p}/keys/{id}/rotate` | | the key with a new secret; the old one stops working at once |
+| PATCH | `{p}/keys/{id}` | `{name?, disabled?}` | the key |
+| DELETE | `{p}/keys/{id}` | | `{revoked}` |
+
+Report fields: `id` (`<yyyymmddhhmmss>-<4 hex>`, newest sorts last), `received`, `status`, `key: {id, name}`, `from`
+(the address it came from), `title`, `kind`, `summary`, `app`, `version`, `platform`, `contact`, `text`, `data` (any
+JSON), `size`, and `statusAt`/`statusBy` once triaged.
+
+Limits (environment, with their defaults): `PB_INGEST_MAX` 262144 bytes a report, `PB_REPORTS_MAX` 2000 reports a
+project (the oldest go, done ones first), `PB_INGEST_PER_KEY_MINUTE` 20, `PB_INGEST_PER_KEY_HOUR` 200,
+`PB_INGEST_PER_IP_MINUTE` 30, `PB_INGEST_PER_IP_HOUR` 300. Over a limit: 429. Over the size: 413. An archived
+project takes no reports (409).
+
+Only the SHA-256 of a key is stored, so a lost key is rotated, never recovered. Keys are made and rotated by a
+signed-in browser or an app token (`pb key new`), never by an ingest key.
+
+## Research and locks
+
+Both are global (no project in the path). Reads of research carry `ageDays`, `checkedDays`, `level` (`fresh`, `old`,
+`stale`) and a `warning`, which gets stronger with age: findings can go stale.
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/api/research` | `?tag=<t>&q=<words>` | `{settings: {warnDays, staleDays}, entries: [...]}`, no findings or outcomes; each has `finished` |
+| POST, PUT | `/api/research` | `{markdown}` (the file `pb research put` reads: a `---` header with title, question, sources, tags, projects, produced-by, id; then the findings, and after a `# Outcomes` line the outcomes) or `{title, question, findings, outcomes, sources, tags, projects, producedBy, note, id}` | 201 or 200 `{created, entry}`. With an `id`, or the same title as an entry, it adds a version; `ifVersion` guards a race |
+| GET | `/api/research/{id}` | `?version=n` | the entry in full, with `versions: [{version, at, by, note}]` |
+| PUT | `/api/research/{id}` | the fields to change; `checked: false` keeps `lastChecked` (a page edit). `{outcomes}` alone sets the full outcomes of finished research (`""` clears them; `outcomesBy` says who wrote them) | `{created: false, entry}`; `finished` is true once it has outcomes, with `outcomesAt` and `outcomesBy` |
+| POST | `/api/research/{id}/checked` | `{note}` | the entry, `lastChecked` now |
+| DELETE | `/api/research/{id}` | | the signed-in user only |
+| GET, PUT | `/api/research/settings` | `{warnDays, staleDays}` (PUT: the signed-in user only) | the limits |
+| GET | `/api/locks` | `?history=n` | `{locks: [{name, what, session, since, ttlMin, expires, until}]}`; with `history`, also the last n lines of the lock log |
+| POST | `/api/locks/{name}` | `{what, ttlMin, maxMin, waitedMin}` | the lock, 201. `maxMin` sets `until`, a hard end nothing renews; `waitedMin` only goes into the log. 409 while another session holds it; needs the `X-PB-Session` header |
+| DELETE | `/api/locks/{name}` | `?force=1` | `{released}`. 409 for a session that is not the holder, unless forced or the user |
+
+Page events: `{type: "research", action: "put|checked|delete|settings", id}` and `{type: "locks", record: [...]}` are sent on every project's stream.
+
 ## Media
 
 | Method | Path | Body | Returns |
@@ -203,7 +303,7 @@ board page, no authenticated requests to the API.
 `GET {p}/events` is a Server-Sent Events stream for the page: first `{type: "hello", seq}`, then one event per change:
 
 ```json
-{"seq": 42, "at": "...", "type": "task|handoff|doc|project|rules|watchers", "action": "create|update|delete|answer|ack", "actor": "user|claude|import", "id": "...", "record": {...}}
+{"seq": 42, "at": "...", "type": "task|handoff|doc|report|key|project|rules|watchers|research|locks", "action": "create|update|delete|answer|ack", "actor": "user|session|import", "id": "...", "record": {...}}
 ```
 
 A `watchers` event (`{type: "watchers", record: <neededBy map>}`) is sent when a project starts or stops waiting on

@@ -24,7 +24,9 @@ A session working on a registered project:
    running `pb inbox`.
 6. **Never runs more sub-agents at once than the project's `maxSubagents`** (`pb settings` / `pb agents`), read fresh
    before each spawn. 0 means no sub-agents.
-7. **Marks shared resources busy** while using them (`pb busy <lane|all> "..."`, `--clear` after).
+7. **Marks shared resources busy** while using them (`pb busy <lane|all> "..."`, `--clear` after); the GPU, which every
+   project shares, is a named lock (`pb lock gpu "bench"`, `pb unlock gpu`).
+   **Checks `pb research --grep "<words>"` before researching something itself**, and adds what it finds (`pb research put <file>`).
 8. **Has saved the memory note** from `/onboard/<slug>` in the project's auto-memory, so every later session does all of
    the above.
 
@@ -46,8 +48,8 @@ irm https://boards.example.com/install.ps1 | iex                                
 
 It writes `pb.cmd` beside `pb` (Windows cannot run a script by its `#!` line; Git Bash can, and uses `pb` itself) and
 adds the folder to the user's PATH (`$env:PB_NO_PATH=1` leaves PATH alone). From a session's shell, call it as
-`node "<folder>/pb"`, or `pb` once a new terminal has the PATH. `pb hook install` on Windows writes a hook that runs
-`node "<folder>/pb" hook`.
+`node "<folder>/pb"`, or `pb` once a new terminal has the PATH. `pb hook install` writes a bare `pb hook` on every
+platform, so it needs that PATH entry.
 
 Use the folder the user's instructions name for installed applications when there is one. The copy in a server's own folder
 is the source, and is never upgraded over itself.
@@ -62,8 +64,23 @@ and replaces itself. `pb version` compares without upgrading.
 
 ## Which project `pb` acts on
 
-In order: `--project <slug>`, else `$PB_PROJECT`, else the registered project whose `path` contains the current
-directory (the longest match). A command that needs a project and finds none says so.
+In order: `--project <slug>`, else `$PB_PROJECT`, else the `project` in the nearest `.project-boards.json`, else the
+registered project whose folder on this machine contains the current directory (the longest match; this machine's own
+entry in `paths`, else the one `path`). A command that needs a project and finds none says so.
+
+## Several boards, servers and PCs
+
+- The marker file (`.project-boards.json`: `server`, `project`) is committed; tokens (`~/.config/project-boards/credentials.json`,
+  one per server) never are. A clone on another PC, in any folder and on any OS, needs only `pb login` once per server.
+- A sub-folder with its own marker is its own board (`pb use <url> --project <slug> --here`). The nearest marker above the
+  current folder wins, for `pb` and for the hook; the hook keeps what it told a session per server and marker.
+- A machine has an id (`machine.json` beside the credentials, or `$PB_MACHINE`; `pb where` shows it). `pb register` and
+  `pb set --path` save this machine's folder under it, so PCs with the repo in different places do not overwrite each other.
+- Paths the board stores for a task (`pb add --file`, import-md) are POSIX-style and relative to the marker's folder
+  (else this machine's registered folder) when inside it; outside it they are kept as given. `pb task` adds `fileHere`.
+- `pb` is always called bare: the installers put it on PATH (the shell installer links it from `~/.local/bin` or `~/bin`
+  when that is on PATH; the Windows one adds its folder to the user's PATH and writes `pb.cmd` beside it), and the hook
+  entry is `pb hook`, never a path.
 
 `pb` picks the server from `PB_URL`, else `.project-boards.json` (found upward from the current directory), else the
 server it was installed from. If that server publishes a LAN address, `pb` falls back to it for the rest of the command
@@ -90,7 +107,10 @@ baseline live). The server comes from `PB_URL`, else `.project-boards.json` (`pb
 | `pb settings` | This project's settings and counts (JSON). |
 | `pb set [--max-subagents N] [--banner <t>] [--lanes "a,b"] [--name <n>] [--path <dir>] [--description <t>]` | Changes settings. `--banner` with no text clears it. |
 | `pb rules` | The global rules. |
-| `pb busy <lane\|all> <text>` / `pb busy <lane\|all> --clear` | Shows or clears the "Claude is using this" strip. `all` shows on the shared list. |
+| `pb busy <lane\|all> <text>` / `pb busy <lane\|all> --clear` | Shows or clears the "A session is using this" strip. `all` shows on the shared list. |
+| `pb lock <name> [--ttl 30m] [--max 20m] ["what for"] [--wait [--timeout 30m]]`, `pb unlock <name> [--force]`, `pb locks` | Named locks shared by every project. Refused while another session holds one; `--wait` queues for it. Held by the session, renewed by its calls, run out after the time limit (default 60 min). `--max` is a hard end nothing renews. `pb locks --log` lists past holds and waits. The page shows held locks in its header. |
+| `pb research [--tag t] [--grep text]`, `pb research <id> [--version n] [--history]` | Research already done, for every project: title, age, tags / one entry in full with its age and warning (OLD past 30 days since last checked, STALE past 90). |
+| `pb research put <file>`, `pb research outcomes <id> <file>`, `pb research checked <id> [--note]` | Add an entry or a new version (markdown with a `---` header: title, question, sources, tags, projects, produced-by, id; then the findings, and after a `# Outcomes` line the outcomes) / set the full outcomes once the research is finished (an entry with outcomes reads as finished) / record that the findings were re-verified. `pb update <task> --research <id>` logs which entry a task relied on. |
 | `pb agents` | The sub-agent limit, tasks being worked on, and their non-lead owners. |
 
 ### Tasks
@@ -98,7 +118,7 @@ baseline live). The server comes from `PB_URL`, else `.project-boards.json` (`pb
 | Command | Does |
 |---|---|
 | `pb tasks [--status todo\|active\|done] [--json]` | Lists tasks: column, id, state, owner, title. |
-| `pb task <id>` | One task as JSON, with its details and log. |
+| `pb task <id>` | One task as text: state, next step, body and the newest log entries (`--json` for the record). `pb show <id>` takes a task or a hand-off. |
 | `pb add --title <t> [--id <id>] [--state <s>] [--owner <o>] [--branch <b>] [--results <p>] [--needs <n>] [--claimed <c>] [--summary <s>] [--priority <p>] [--source <s>] [--file <path>] [--body-file <f>] [--note <t>]` | Creates a task. Without `--id` the next number is used. |
 | `pb update <id> [same fields] [--status todo\|active\|done] [--note <t>]` | Changes a task. `--note` appends to its log. `--status` forces the column. |
 | `pb add/update ... --tag <t> [--tag <t2>] [--untag <t3>]` | Adds or removes tags, keeping the others (e.g. `--tag demo-app` so a project waiting on `<project>/tag:demo-app` picks it up). |
@@ -114,9 +134,9 @@ baseline live). The server comes from `PB_URL`, else `.project-boards.json` (`pb
 | `pb ask-json <file>` | Creates or updates hand-offs from a JSON object or array (format below); may carry answered history. |
 | `pb handoffs [--state pending\|answered\|acted] [--json]` | Lists hand-offs with their answers. |
 | `pb inbox [--json]` | What the user answered or wrote that has not been acknowledged. |
-| `pb ack <id>... [--note <t>] [--hide]` | Acknowledges answers once acted on. The note shows to the user ("Claude picked this up: ..."). `--hide` also takes it off the page. |
+| `pb ack <id>... [--note <t>] [--hide]` | Acknowledges answers once acted on. The note shows to the user ("Picked up 2 min ago: ..."). An id may be the hand-off's short number, `H12`, which is what the user sees on its card. `--hide` also takes it off the page. |
 | `pb wait [--timeout <s>] [--fresh]` | Blocks until the user answers or writes something, then prints the inbox. Returns at once if the inbox is not empty, unless `--fresh`. Default 600 s, at most 3600. Run it in the background to be woken by an answer. |
-| `pb hook install [--user]` / `pb hook uninstall [--user]` | Adds (or removes) Claude Code hooks that run `pb hook` after each tool call and before the session stops, in `.claude/settings.local.json` at the project root (this machine only, since it names this pb's path), or with `--user` in `~/.claude/settings.json` for every project. Sessions started afterwards are told about the user's answers while they work: after a tool call (checked at most every 15 s) once the user has pressed **Tell sessions now** or stopped answering for a minute, and before stopping, everything new. Each session hears each answer once; it still has to `pb ack` it. The hook never fails a session: if the board cannot be reached it says nothing. |
+| `pb hook install [--user]` / `pb hook uninstall [--user]` | Adds (or removes) Claude Code hooks that run `pb hook` after each tool call and before the session stops, in `.claude/settings.local.json` at the project root (a bare `pb hook`, so the file works on any machine that has pb on its PATH; an old entry naming a pb path is replaced, and `pb hook uninstall` removes either; `pb where` warns about a hook whose path is gone or is another pb), or with `--user` in `~/.claude/settings.json` for every project. Sessions started afterwards are told about the user's answers while they work: after a tool call (checked at most every 15 s) once the user has pressed **Tell sessions now** or stopped answering for a minute, and before stopping, everything new. Each session hears each answer once; it still has to `pb ack` it. A session idle at its prompt runs no hooks, so `pb hook install` also adds `pb hook watch` at SessionStart and Stop as a background `asyncRewake` hook: it long-polls the board like `pb wait` (one watcher per session, ending with the session), and when the user's answers are let through it exits with code 2, which wakes the session with a note telling it to run `pb inbox`. Upgrading pb adds the watcher to existing installs (`pb hook repair` if pb could not write the settings file). The hook never fails a session: if the board cannot be reached it says nothing. |
 | `pb upload <file>` | Uploads an image or video and prints its URL (`/media/<slug>/<file>`) for a hand-off's `media`. |
 | `pb format-request --project <slug> --name <format> --description <t> [--sample-file <f>]` | Asks for a native importer for a format the board does not read (lands on the `project-boards` project). |
 
